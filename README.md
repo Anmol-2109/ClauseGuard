@@ -11,7 +11,7 @@
 [![Redis](https://img.shields.io/badge/Redis-Queue%20%26%20Rate%20Limit-DC382D?style=flat-square&logo=redis&logoColor=white)](https://redis.io/)
 [![Qdrant + Lucene](https://img.shields.io/badge/Hybrid%20RAG-Qdrant%20%2B%20Lucene%20BM25-6B46C1?style=flat-square)](https://qdrant.tech/)
 
-[Architecture](#system-architecture) · [Workflows](#architecture-patterns--workflows) · [Capabilities](#platform-capabilities) · [Agents & MCP](#multi-agent-system--mcp) · [Security](#security--genai-guardrails) · [Quick Start](#quick-start)
+[Architecture](#system-architecture) · [Workflows](#architecture-patterns--workflows) · [Capabilities](#platform-capabilities) · [Agents & MCP](#multi-agent-system--mcp) · [Security](#security--genai-guardrails) · [API Docs](#api-documentation-swagger--openapi-3) · [Quick Start](#quick-start)
 
 </div>
 
@@ -241,12 +241,53 @@ npm run dev
 
 ### 4. Run Automated Verification
 ```bash
-# Backend security, RBAC, ingestion, and integration tests
-mvn -f backend/pom.xml test -o -Dtest="AdminObservabilitySecurityTest,EnhancementsIntegrationTest,SecurityAttackAndAbuseTest,AuthIntegrationTest,DocumentIntegrationTest,AiProviderConfigTest,DocumentParserServiceTest"
+# Backend security, RBAC, email verification, and integration tests
+mvn -f backend/pom.xml test -o -Dtest="AuthVerificationAndResetTest,AdminObservabilitySecurityTest,EnhancementsIntegrationTest,SecurityAttackAndAbuseTest,AuthIntegrationTest,DocumentIntegrationTest,AiProviderConfigTest,DocumentParserServiceTest"
 
 # Frontend production build + TypeScript/ESLint checks
 cd frontend && npm run build
 ```
+
+---
+
+## API Documentation (Swagger / OpenAPI 3)
+
+ClauseGuard exposes interactive OpenAPI 3 documentation via **Springdoc OpenAPI** (`OpenApiConfig`):
+
+- **Interactive Swagger UI**: [`http://localhost:8080/swagger-ui.html`](http://localhost:8080/swagger-ui.html)
+- **OpenAPI 3 JSON Spec**: [`http://localhost:8080/v3/api-docs`](http://localhost:8080/v3/api-docs)
+
+### How to Test Authenticated Endpoints in Swagger UI
+1. Start the backend (`mvn -f backend/pom.xml spring-boot:run`) and open `/swagger-ui.html`.
+2. Expand **`Authentication`** → **`POST /api/v1/auth/register`** (followed by **`POST /api/v1/auth/verify-email`**) or **`POST /api/v1/auth/login`** and execute it.
+3. Copy `data.accessToken` from the response.
+4. Click the **`Authorize`** button at the top right of Swagger UI, paste the JWT into **`bearerAuth`**, and click **Authorize**. All subsequent requests in Swagger UI will automatically send `Authorization: Bearer <token>`.
+
+### Global Response Envelope (`ApiResponse<T>`)
+Every REST endpoint returns a standardized JSON wrapper handled centrally by `ApiResponse<T>` and `GlobalExceptionHandler`:
+```json
+{
+  "success": true,
+  "data": { ... },
+  "message": "Operation summary",
+  "error": null,
+  "timestamp": "2027-01-01T10:00:00Z"
+}
+```
+
+### API Endpoint Groups
+| Tag / Base Path | Access | Key Operations |
+|---|---|---|
+| `/api/v1/auth` | Public / Auth | `register`, `verify-email`, `resend-verification`, `login`, `refresh` (`HttpOnly` cookie), `logout`, `forgot-password`, `reset-password`, `me` |
+| `/api/v1/documents` | `USER`, `ADMIN` | Multipart upload, search/filter, status polling, versioning, retry, inline `/view`, `/download`, `DELETE` |
+| `/api/v1/assistant` | `USER`, `ADMIN` | Grounded `/chat`, SSE `/chat/stream`, conversation & message history |
+| `/api/v1/analysis`, `/api/v1/risks` | `USER`, `ADMIN` | Trigger contract review, list analyses, inspect deterministic risk findings |
+| `/api/v1/contracts/compare` | `USER`, `ADMIN` | Semantic clause-level comparison across two documents or versions |
+| `/api/v1/compliance` | `USER`, `ADMIN` | Jurisdiction-aware requirement-to-clause compliance matrix |
+| `/api/v1/amendments` | `USER`, `ADMIN` | Suggest clause rewrites and approve/reject proposals |
+| `/api/v1/reports` | `USER`, `ADMIN` | Generate and download reports (`?format=md` or `?format=pdf`) |
+| `/api/v1/mcp/tools`, `/api/v1/agents` | `USER`, `ADMIN` | Discover registered MCP tools and inspect agent execution traces |
+| `/api/v1/admin/**`, `/api/v1/rag/evaluate/**` | **`ADMIN` Only** | Observability overview, dependency health, DLQ requeue, user/quota governance, 4-mode CUAD RAG benchmarks |
 
 ---
 
