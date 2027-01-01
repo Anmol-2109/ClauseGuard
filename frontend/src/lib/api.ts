@@ -253,6 +253,14 @@ export const authApi = {
   login: (payload: { email: string; password: string }) =>
     apiRequest<AuthResponse>("/auth/login", { method: "POST", body: JSON.stringify(payload) }),
   me: () => apiRequest<UserProfile>("/auth/me"),
+  verifyEmail: (payload: { email: string; code: string }) =>
+    apiRequest<void>("/auth/verify-email", { method: "POST", body: JSON.stringify(payload) }),
+  resendVerification: (payload: { email: string }) =>
+    apiRequest<void>("/auth/resend-verification", { method: "POST", body: JSON.stringify(payload) }),
+  forgotPassword: (payload: { email: string }) =>
+    apiRequest<void>("/auth/forgot-password", { method: "POST", body: JSON.stringify(payload) }),
+  resetPassword: (payload: { email: string; code: string; newPassword: string }) =>
+    apiRequest<void>("/auth/reset-password", { method: "POST", body: JSON.stringify(payload) }),
 };
 
 export const systemApi = {

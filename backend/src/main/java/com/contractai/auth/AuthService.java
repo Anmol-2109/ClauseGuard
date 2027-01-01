@@ -7,6 +7,7 @@ import com.contractai.common.BadRequestException;
 import com.contractai.common.ResourceNotFoundException;
 import com.contractai.common.UnauthorizedException;
 import com.contractai.security.JwtService;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -14,7 +15,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.HexFormat;
 import java.util.UUID;
 
 @Service
@@ -22,6 +28,8 @@ public class AuthService {
 
     private static final int MAX_FAILED_LOGINS = 5;
     private static final Duration LOCKOUT_DURATION = Duration.ofMinutes(5);
+    private static final Duration OTP_TTL = Duration.ofMinutes(15);
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final UserRepository userRepository;
     private final UserProfileRepository userProfileRepository;
@@ -30,6 +38,13 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final AuditService auditService;
     private final ResilientCacheService cacheService;
+    private final EmailDomainValidator emailDomainValidator;
+    private final EmailNotificationService emailNotificationService;
+    private final EmailVerificationTokenRepository verificationTokenRepository;
+    private final PasswordResetTokenRepository resetTokenRepository;
+
+    @Value("${app.auth.require-email-verification:true}")
+    private boolean requireEmailVerification;
 
     public AuthService(
             UserRepository userRepository,
@@ -38,7 +53,11 @@ public class AuthService {
             JwtService jwtService,
             AuthenticationManager authenticationManager,
             AuditService auditService,
-            ResilientCacheService cacheService
+            ResilientCacheService cacheService,
+            EmailDomainValidator emailDomainValidator,
+            EmailNotificationService emailNotificationService,
+            EmailVerificationTokenRepository verificationTokenRepository,
+            PasswordResetTokenRepository resetTokenRepository
     ) {
         this.userRepository = userRepository;
         this.userProfileRepository = userProfileRepository;
@@ -47,11 +66,16 @@ public class AuthService {
         this.authenticationManager = authenticationManager;
         this.auditService = auditService;
         this.cacheService = cacheService;
+        this.emailDomainValidator = emailDomainValidator;
+        this.emailNotificationService = emailNotificationService;
+        this.verificationTokenRepository = verificationTokenRepository;
+        this.resetTokenRepository = resetTokenRepository;
     }
 
     @Transactional
     public AuthResponse register(RegisterRequest request) {
         String normalizedEmail = request.email().trim().toLowerCase();
+        emailDomainValidator.validateRealEmail(normalizedEmail);
         if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new BadRequestException("An account with this email already exists");
         }
@@ -61,6 +85,7 @@ public class AuthService {
         user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setRole("USER");
         user.setEnabled(true);
+        user.setEmailVerified(false);
         user = userRepository.save(user);
 
         UserProfileEntity profile = new UserProfileEntity();
@@ -70,6 +95,7 @@ public class AuthService {
         profile.setPreferredLanguage("en");
         userProfileRepository.save(profile);
 
+        issueVerificationCode(user);
         auditService.record(user.getId(), "USER_REGISTERED", "USER", user.getId().toString(), null);
         return issueTokens(user, profile);
     }
@@ -98,11 +124,116 @@ public class AuthService {
         cacheService.delete("login_fail:" + normalizedEmail);
         UserEntity user = userRepository.findByEmailIgnoreCase(normalizedEmail)
                 .orElseThrow(() -> new UnauthorizedException("Invalid credentials"));
+        if (requireEmailVerification && !user.isEmailVerified()) {
+            throw new UnauthorizedException("Email not verified. Please verify your email address before signing in.");
+        }
         UserProfileEntity profile = userProfileRepository.findById(user.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("User profile not found"));
 
         auditService.record(user.getId(), "USER_LOGIN", "USER", user.getId().toString(), null);
         return issueTokens(user, profile);
+    }
+
+    @Transactional
+    public void verifyEmail(VerifyEmailRequest request) {
+        String normalizedEmail = request.email().trim().toLowerCase();
+        UserEntity user = userRepository.findByEmailIgnoreCase(normalizedEmail)
+                .orElseThrow(() -> new BadRequestException("Invalid email or verification code"));
+        if (user.isEmailVerified()) {
+            return;
+        }
+        EmailVerificationTokenEntity token = verificationTokenRepository
+                .findTopByUserIdAndUsedFalseOrderByCreatedAtDesc(user.getId())
+                .orElseThrow(() -> new BadRequestException("No active verification code found. Please request a new one."));
+
+        if (token.getExpiresAt().isBefore(Instant.now())
+                || !token.getTokenHash().equals(sha256(request.code().trim()))) {
+            throw new BadRequestException("Invalid or expired verification code");
+        }
+        token.setUsed(true);
+        verificationTokenRepository.save(token);
+
+        user.setEmailVerified(true);
+        userRepository.save(user);
+        auditService.record(user.getId(), "EMAIL_VERIFIED", "USER", user.getId().toString(), null);
+    }
+
+    @Transactional
+    public void resendVerification(ResendVerificationRequest request) {
+        String normalizedEmail = request.email().trim().toLowerCase();
+        userRepository.findByEmailIgnoreCase(normalizedEmail).ifPresent(user -> {
+            if (!user.isEmailVerified()) {
+                issueVerificationCode(user);
+                auditService.record(user.getId(), "EMAIL_VERIFICATION_RESENT", "USER", user.getId().toString(), null);
+            }
+        });
+    }
+
+    @Transactional
+    public void forgotPassword(ForgotPasswordRequest request) {
+        String normalizedEmail = request.email().trim().toLowerCase();
+        userRepository.findByEmailIgnoreCase(normalizedEmail).ifPresent(user -> {
+            String code = generateSixDigitCode();
+            PasswordResetTokenEntity token = new PasswordResetTokenEntity();
+            token.setUserId(user.getId());
+            token.setTokenHash(sha256(code));
+            token.setExpiresAt(Instant.now().plus(OTP_TTL));
+            token.setUsed(false);
+            resetTokenRepository.save(token);
+            emailNotificationService.sendPasswordResetCode(user.getEmail(), code);
+            auditService.record(user.getId(), "PASSWORD_RESET_REQUESTED", "USER", user.getId().toString(), null);
+        });
+    }
+
+    @Transactional
+    public void resetPassword(ResetPasswordRequest request) {
+        String normalizedEmail = request.email().trim().toLowerCase();
+        UserEntity user = userRepository.findByEmailIgnoreCase(normalizedEmail)
+                .orElseThrow(() -> new BadRequestException("Invalid email or reset code"));
+
+        PasswordResetTokenEntity token = resetTokenRepository
+                .findTopByUserIdAndUsedFalseOrderByCreatedAtDesc(user.getId())
+                .orElseThrow(() -> new BadRequestException("No active password reset code found"));
+
+        if (token.getExpiresAt().isBefore(Instant.now())
+                || !token.getTokenHash().equals(sha256(request.code().trim()))) {
+            throw new BadRequestException("Invalid or expired password reset code");
+        }
+
+        token.setUsed(true);
+        resetTokenRepository.save(token);
+
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        user.setEmailVerified(true);
+        userRepository.save(user);
+
+        cacheService.delete("login_lock:" + normalizedEmail);
+        cacheService.delete("login_fail:" + normalizedEmail);
+        auditService.record(user.getId(), "PASSWORD_RESET_COMPLETED", "USER", user.getId().toString(), null);
+    }
+
+    private void issueVerificationCode(UserEntity user) {
+        String code = generateSixDigitCode();
+        EmailVerificationTokenEntity token = new EmailVerificationTokenEntity();
+        token.setUserId(user.getId());
+        token.setTokenHash(sha256(code));
+        token.setExpiresAt(Instant.now().plus(OTP_TTL));
+        token.setUsed(false);
+        verificationTokenRepository.save(token);
+        emailNotificationService.sendVerificationCode(user.getEmail(), code);
+    }
+
+    private String generateSixDigitCode() {
+        return String.valueOf(100000 + SECURE_RANDOM.nextInt(900000));
+    }
+
+    private String sha256(String raw) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(raw.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
     }
 
     @Transactional(readOnly = true)

@@ -67,6 +67,7 @@ public class AdminBootstrapRunner implements CommandLineRunner {
         admin.setPasswordHash(passwordEncoder.encode(adminPassword));
         admin.setRole("ADMIN");
         admin.setEnabled(true);
+        admin.setEmailVerified(true);
         admin = userRepository.save(admin);
 
         UserProfileEntity profile = new UserProfileEntity();

@@ -81,6 +81,34 @@ public class AuthController {
                 .body(ApiResponse.ok(null, "Logged out"));
     }
 
+    @PostMapping("/verify-email")
+    @Operation(summary = "Verify a newly registered email address using the 6-digit OTP code")
+    public ResponseEntity<ApiResponse<Void>> verifyEmail(@Valid @RequestBody VerifyEmailRequest request) {
+        authService.verifyEmail(request);
+        return ResponseEntity.ok(ApiResponse.ok(null, "Email verified successfully"));
+    }
+
+    @PostMapping("/resend-verification")
+    @Operation(summary = "Resend email verification code")
+    public ResponseEntity<ApiResponse<Void>> resendVerification(@Valid @RequestBody ResendVerificationRequest request) {
+        authService.resendVerification(request);
+        return ResponseEntity.ok(ApiResponse.ok(null, "If the account exists and is unverified, a verification code has been sent"));
+    }
+
+    @PostMapping("/forgot-password")
+    @Operation(summary = "Request a 6-digit password reset code via email")
+    public ResponseEntity<ApiResponse<Void>> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+        authService.forgotPassword(request);
+        return ResponseEntity.ok(ApiResponse.ok(null, "If an account with that email exists, a password reset code has been sent"));
+    }
+
+    @PostMapping("/reset-password")
+    @Operation(summary = "Reset password using the 6-digit reset code")
+    public ResponseEntity<ApiResponse<Void>> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        authService.resetPassword(request);
+        return ResponseEntity.ok(ApiResponse.ok(null, "Password has been reset successfully"));
+    }
+
     private ResponseCookie buildRefreshCookie(String value, Duration maxAge) {
         return ResponseCookie.from(REFRESH_COOKIE, value)
                 .httpOnly(true)

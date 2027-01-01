@@ -23,6 +23,9 @@ logging:
     org.springframework.web: DEBUG
 
 app:
+  auth:
+    require-email-verification: false
+    check-email-mx: false
   storage:
     type: local
     local-dir: target/test-uploads
